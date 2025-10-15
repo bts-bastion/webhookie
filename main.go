@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -131,40 +132,77 @@ func shouldProduceErrors() bool {
 }
 
 func main() {
+	// Parse CLI flags (simple manual parsing to avoid extra deps)
+	insecure := false
+	port := ""
+	for i := 1; i < len(os.Args); i++ {
+		arg := os.Args[i]
+		if arg == "--insecure" || arg == "-insecure" {
+			insecure = true
+		} else if arg == "--port" || arg == "-port" {
+			if i+1 < len(os.Args) {
+				port = os.Args[i+1]
+				i++
+			} else {
+				log.Fatalf("--port flag requires a value (e.g., --port 8081)")
+			}
+		} else if strings.HasPrefix(arg, "--port=") {
+			port = strings.TrimPrefix(arg, "--port=")
+		} else if strings.HasPrefix(arg, "-port=") {
+			port = strings.TrimPrefix(arg, "-port=")
+		}
+	}
 	// Set up logging
 	log.SetFlags(log.Ldate | log.Ltime | log.Lshortfile)
 
-	// Generate self-signed certificate
-	log.Println("Generating self-signed certificate...")
-	cert, err := generateSelfSignedCert()
-	if err != nil {
-		log.Fatalf("Failed to generate self-signed certificate: %v", err)
-	}
-
-	// Create TLS config
-	tlsConfig := &tls.Config{
-		Certificates: []tls.Certificate{cert},
+	// Default ports if not provided
+	if port == "" {
+		if insecure {
+			port = "8080"
+		} else {
+			port = "8443"
+		}
 	}
 
 	// Set up HTTP server
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", webhookHandler)
 
-	server := &http.Server{
-		Addr:      ":8443",
-		Handler:   mux,
-		TLSConfig: tlsConfig,
+	if insecure {
+		// Start HTTP without TLS
+		server := &http.Server{
+			Addr:    ":" + port,
+			Handler: mux,
+		}
+		log.Printf("Starting INSECURE HTTP webhook server on port %s (no TLS)", port)
+		if shouldProduceErrors() {
+			log.Printf("WARNING: produce-errors enabled - server will return 500 errors")
+		}
+		log.Printf("Server is ready to receive webhooks at http://localhost:%s", port)
+		if err := server.ListenAndServe(); err != nil {
+			log.Fatalf("Failed to start HTTP server: %v", err)
+		}
+		return
 	}
 
-	// Print startup information
-	log.Printf("Starting HTTPS webhook server on port 8443")
+	// Secure (default) mode with self-signed TLS on chosen port
+	log.Println("Generating self-signed certificate...")
+	cert, err := generateSelfSignedCert()
+	if err != nil {
+		log.Fatalf("Failed to generate self-signed certificate: %v", err)
+	}
+	// Create TLS config
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{cert}}
+
+	server := &http.Server{Addr: ":" + port, Handler: mux, TLSConfig: tlsConfig}
+
+	log.Printf("Starting HTTPS webhook server on port %s", port)
 	log.Printf("Using ephemeral self-signed certificate")
 	if shouldProduceErrors() {
 		log.Printf("WARNING: produce-errors enabled - server will return 500 errors")
 	}
-	log.Printf("Server is ready to receive webhooks at https://localhost:8443")
+	log.Printf("Server is ready to receive webhooks at https://localhost:%s", port)
 
-	// Start HTTPS server
 	if err := server.ListenAndServeTLS("", ""); err != nil {
 		log.Fatalf("Failed to start HTTPS server: %v", err)
 	}
